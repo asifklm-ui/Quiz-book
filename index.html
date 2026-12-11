@@ -6524,7 +6524,7 @@ function levelPathCardHtml(subject) {
             <div class="plan-title">Take a ${PROGRESS_QUIZ_LENGTH}-question progress quiz</div>
           </div>
         </div>
-        <p class="plan-text">The questions get harder as you do well, without showing you. Miss one and the level stays put. You can skip this and just pick a grade like before.</p>
+        <p class="plan-text">The questions get harder as you do well, without showing you. A miss eases them back a little, then a good run moves them up again. You can skip this and just pick a grade like before.</p>
         <div class="path-actions">
           <button class="btn-primary plan-start" type="button" data-path-start>Start progress quiz</button>
           <button class="path-link" type="button" data-path-skip>Not now</button>
@@ -7819,18 +7819,24 @@ function scheduleAdaptiveRemainder() {
   }
 }
 
-// Only a progress quiz moves its level, and it never moves down: a wrong answer
-// holds the level where it is. No popup, so the climb stays out of sight.
+// Only a progress quiz moves its level. A good run raises it; a couple of
+// misses in a row eases it back a step, but never below the grade it started
+// on. No popup, so the changes stay out of sight.
 function noteAnswer(isRight) {
   state.answerLog.push(!!isRight);
   if (!state.progressMode) return;
   const log = state.answerLog;
   const upStreak = levelUpStreak(state.questions.length || state.count);
+  const downStreak = 2;
   const sinceShift = log.length - state.lastShiftAt;
   const floor = state.startGrade == null ? 0 : state.startGrade;
   const ceiling = Math.min(MAX_LEVEL, floor + 3);
   if (log.length >= upStreak && sinceShift >= upStreak && log.slice(-upStreak).every(Boolean) && state.level < ceiling) {
     state.level = roundLevel(state.level + LEVEL_STEP);
+    state.lastShiftAt = log.length;
+    scheduleAdaptiveRemainder();
+  } else if (log.length >= downStreak && sinceShift >= downStreak && log.slice(-downStreak).every(v => !v) && state.level > floor) {
+    state.level = Math.max(floor, roundLevel(state.level - LEVEL_STEP));
     state.lastShiftAt = log.length;
     scheduleAdaptiveRemainder();
   }
@@ -10533,7 +10539,7 @@ function showResultsScreen() {
       <div class="path-result">
         <div class="plan-kicker">Your level</div>
         <div class="plan-title">${escapeHtml(where)}</div>
-        <p class="plan-text">A wrong answer holds your level. A good run moves it up. Here is a quiz at your level.</p>
+        <p class="plan-text">A miss eases the questions back a little. A good run moves them up. Here is a quiz at your level.</p>
       </div>
       <div id="resultsLevelPath"></div>
     `;
