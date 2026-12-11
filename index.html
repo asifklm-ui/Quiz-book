@@ -2220,6 +2220,17 @@ html[data-grade-theme="senior"] .feedback.good { color: #0a7a48; }
   box-shadow: 0 5px 0 #d3dff4;
 }
 .setup-plan:empty { display: none; }
+.path-card .plan-text { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: #4a5a7a; line-height: 1.55; }
+.path-count { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.path-count-label { font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #4b5c85; }
+.path-count .count-btn { padding: 6px 12px; font-size: 12px; }
+.path-count .count-input { width: 62px; padding: 6px 8px; font-size: 12px; }
+.path-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.path-link { border: 0; background: none; padding: 6px 2px; font: inherit; font-size: 12px; font-weight: 700; color: #5a6b8c; text-decoration: underline; cursor: pointer; }
+.path-result { margin: 4px 0 12px; padding: 14px 16px; border: 2px solid #d9e4f8; background: linear-gradient(160deg, #f8fbff, #edf3ff); border-radius: 18px; box-shadow: 0 4px 0 #d3dff4; text-align: left; }
+.path-result .plan-title { font-size: 17px; }
+#resultsLevelPath { margin-bottom: 12px; }
+#resultsLevelPath:empty { display: none; }
 .plan-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .plan-kicker { font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; font-weight: 800; color: #4b5c85; }
 .plan-title { margin-top: 3px; font-size: 15px; font-weight: 800; letter-spacing: -0.01em; color: var(--head-ink); }
@@ -5221,6 +5232,9 @@ const state = {
   focusTopic: null,
   reviewMode: false,
   planMode: false,
+  progressMode: false,
+  recommendedMode: false,
+  pathCount: 10,
 };
 
 const app = document.getElementById("app");
@@ -5260,6 +5274,7 @@ function applyGradeTheme(grade) {
 // never takes marks away. Everything is kept in this browser.
 const TOPIC_STORE_KEY = "qb_topic_progress_v1";
 const REVIEW_STORE_KEY = "qb_review_pocket_v1";
+const PATH_STORE_KEY = "qb_level_path_v1";
 const REVIEW_DAY = 24 * 60 * 60 * 1000;
 const TOPIC_TIERS = [
   { min: 100, label: "Locked in", className: "tier-locked" },
@@ -5311,6 +5326,37 @@ function saveGoogleAccount(account) {
 function accountKey(key) {
   const account = loadGoogleAccount();
   return account ? "acct:" + account.sub + ":" + key : key;
+}
+
+// ---- Learning path ----------------------------------------------------------
+// A progress quiz finds a learner's level. The level is kept for each subject
+// and only moves after a recommended quiz that goes well. Ordinary quizzes
+// never change it, so a learner can always pick a grade and stay there.
+const PROGRESS_QUIZ_LENGTH = 50;
+const LEVEL_FIND_SCORE = 70;
+const LEVEL_MOVE_UP_SCORE = 80;
+
+function loadLevelPath() {
+  const map = readStore(accountKey(PATH_STORE_KEY), {});
+  return map && typeof map === "object" && !Array.isArray(map) ? map : {};
+}
+
+function levelPathFor(subject) {
+  const record = loadLevelPath()[subject];
+  const grade = record ? Number(record.grade) : NaN;
+  if (!Number.isFinite(grade)) return null;
+  return Math.max(0, Math.min(12, Math.round(grade)));
+}
+
+function saveLevelPath(subject, grade) {
+  if (!subject) return;
+  const map = loadLevelPath();
+  map[subject] = {
+    grade: Math.max(0, Math.min(12, Math.round(Number(grade) || 0))),
+    updatedAt: Date.now(),
+  };
+  writeStore(accountKey(PATH_STORE_KEY), map);
+  scheduleSync();
 }
 
 // Practice done before signing in comes along on sign-in, including work done
@@ -5366,6 +5412,11 @@ function adoptGuestPractice(account) {
     const empty = !owned || (Array.isArray(owned) ? owned.length === 0 : Object.keys(owned).length === 0);
     if (guest && empty) writeLocal(prefix + key, guest);
   });
+
+  const guestPath = readLocal(PATH_STORE_KEY);
+  const ownedPath = readLocal(prefix + PATH_STORE_KEY);
+  const pathEmpty = !ownedPath || (typeof ownedPath === "object" && !Array.isArray(ownedPath) && Object.keys(ownedPath).length === 0);
+  if (guestPath && pathEmpty) writeLocal(prefix + PATH_STORE_KEY, guestPath);
 }
 
 function decodeGoogleCredential(token) {
@@ -5731,6 +5782,7 @@ function syncSnapshot() {
   const review = readStore(accountKey(REVIEW_STORE_KEY), []);
   const days = readStore(accountKey(PRACTICE_DAYS_KEY), []);
   const saved = readSavedQuizzes();
+  const path = readStore(accountKey(PATH_STORE_KEY), {});
   return {
     app: "quiz-book",
     version: 1,
@@ -5739,6 +5791,7 @@ function syncSnapshot() {
     review: Array.isArray(review) ? review : [],
     days: Array.isArray(days) ? days.filter(day => typeof day === "string") : [],
     saved: Array.isArray(saved) ? saved : [],
+    path: path && typeof path === "object" && !Array.isArray(path) ? path : {},
   };
 }
 
@@ -5819,6 +5872,22 @@ function mergeSyncPayloads(local, remote) {
     });
   });
 
+  const path = {};
+  [left.path, right.path].forEach(source => {
+    if (!source || typeof source !== "object" || Array.isArray(source)) return;
+    Object.keys(source).forEach(subject => {
+      const item = source[subject];
+      if (!item || typeof item !== "object" || Array.isArray(item)) return;
+      const grade = Number(item.grade);
+      if (!Number.isFinite(grade)) return;
+      const clean = Math.max(0, Math.min(12, Math.round(grade)));
+      const mine = path[subject];
+      if (!mine || (item.updatedAt || 0) >= (mine.updatedAt || 0)) {
+        path[subject] = { grade: clean, updatedAt: Math.max(item.updatedAt || 0, mine ? mine.updatedAt || 0 : 0) };
+      }
+    });
+  });
+
   return {
     app: "quiz-book",
     version: 1,
@@ -5827,6 +5896,7 @@ function mergeSyncPayloads(local, remote) {
     days: days.slice(-120),
     review: review.slice(0, 80),
     saved: saved.slice(0, SAVED_LIMIT),
+    path: path,
   };
 }
 
@@ -5838,6 +5908,8 @@ function applySyncPayload(payload) {
     writeStore(accountKey(PRACTICE_DAYS_KEY), (payload.days || []).slice(-120));
     writeStore(accountKey(REVIEW_STORE_KEY), (payload.review || []).slice(0, 80));
     writeSavedQuizzes((payload.saved || []).slice(0, SAVED_LIMIT));
+    const path = payload.path && typeof payload.path === "object" && !Array.isArray(payload.path) ? payload.path : {};
+    writeStore(accountKey(PATH_STORE_KEY), path);
   } finally {
     syncRuntime.applying = false;
   }
@@ -6423,6 +6495,120 @@ function planCard(subject, grade) {
   return card;
 }
 
+// ---- Level path ------------------------------------------------------------
+// The progress quiz is optional: it finds a level without showing its working.
+// A recommended quiz then holds one grade for the whole run.
+function startProgressQuiz(subject) {
+  const id = subject || state.subject;
+  const known = levelPathFor(id);
+  const grade = known != null ? known : (state.grade != null ? state.grade : 1);
+  return startQuizSession({ subject: id, grade: grade, count: PROGRESS_QUIZ_LENGTH, progress: true });
+}
+
+function startRecommendedQuiz(subject, count) {
+  const id = subject || state.subject;
+  const grade = levelPathFor(id);
+  if (grade == null) return false;
+  const size = Math.max(1, Math.min(100, Number(count) || state.count || 10));
+  return startQuizSession({ subject: id, grade: grade, count: size, recommended: true });
+}
+
+function levelPathCardHtml(subject) {
+  const grade = levelPathFor(subject);
+  if (grade == null) {
+    return `
+      <div class="setup-plan path-card" data-path-card>
+        <div class="plan-head">
+          <div>
+            <div class="plan-kicker">Find your level</div>
+            <div class="plan-title">Take a ${PROGRESS_QUIZ_LENGTH}-question progress quiz</div>
+          </div>
+        </div>
+        <p class="plan-text">The questions get harder as you do well, without showing you. Miss one and the level stays put. You can skip this and just pick a grade like before.</p>
+        <div class="path-actions">
+          <button class="btn-primary plan-start" type="button" data-path-start>Start progress quiz</button>
+          <button class="path-link" type="button" data-path-skip>Not now</button>
+        </div>
+      </div>`;
+  }
+
+  const label = GRADE_LABELS[grade] || `Grade ${grade}`;
+  const where = subject === "Math" ? label : `${subject} &middot; ${label}`;
+  const count = Math.max(1, Math.min(100, state.pathCount || 10));
+  return `
+    <div class="setup-plan path-card" data-path-card>
+      <div class="plan-head">
+        <div>
+          <div class="plan-kicker">Recommended for you</div>
+          <div class="plan-title">${escapeHtml(where)}</div>
+        </div>
+        <span class="plan-streak">${ICONS.star}Your level</span>
+      </div>
+      <p class="plan-text">This quiz stays at this grade the whole way through. Score ${LEVEL_MOVE_UP_SCORE}% or more and the next one moves up a little. A lower score keeps you here to try again.</p>
+      <div class="path-count">
+        <span class="path-count-label">Questions</span>
+        <input class="count-input" type="number" inputmode="numeric" min="1" max="100" value="${count}" data-path-count aria-label="Questions in the recommended quiz" />
+        <button class="count-btn" type="button" data-count="10">10</button>
+        <button class="count-btn" type="button" data-count="20">20</button>
+        <button class="count-btn" type="button" data-count="50">50</button>
+      </div>
+      <div class="path-actions">
+        <button class="btn-primary plan-start" type="button" data-path-start>Start recommended quiz</button>
+        <button class="path-link" type="button" data-path-retest>Take a new progress quiz</button>
+        <button class="path-link" type="button" data-path-skip>Skip for now</button>
+      </div>
+    </div>`;
+}
+
+function mountLevelPathCard(host, subject) {
+  if (!host) return;
+  host.innerHTML = levelPathCardHtml(subject);
+  const card = host.querySelector("[data-path-card]");
+  if (!card) return;
+
+  const hasPath = levelPathFor(subject) != null;
+  const countInput = card.querySelector("[data-path-count]");
+  const setCount = (value) => {
+    const clean = Math.max(1, Math.min(100, parseInt(value, 10) || 10));
+    state.pathCount = clean;
+    state.count = clean;
+    if (countInput) countInput.value = String(clean);
+  };
+
+  card.querySelectorAll("[data-count]").forEach(btn => {
+    btn.addEventListener("click", () => setCount(btn.dataset.count));
+  });
+  if (countInput) {
+    countInput.addEventListener("change", () => {
+      setCount(countInput.value);
+      countInput.value = String(state.count);
+    });
+  }
+
+  const startBtn = card.querySelector("[data-path-start]");
+  if (startBtn) {
+    startBtn.addEventListener("click", () => {
+      if (!hasPath) {
+        startProgressQuiz(subject);
+        return;
+      }
+      setCount(countInput ? countInput.value : state.pathCount);
+      startRecommendedQuiz(subject, state.pathCount);
+    });
+  }
+
+  const retest = card.querySelector("[data-path-retest]");
+  if (retest) retest.addEventListener("click", () => startProgressQuiz(subject));
+
+  const skip = card.querySelector("[data-path-skip]");
+  if (skip) {
+    skip.addEventListener("click", () => {
+      if (host.id === "resultsLevelPath") showSetupScreen();
+      else host.innerHTML = "";
+    });
+  }
+}
+
 // ---- Starting a quiz -------------------------------------------------------
 function startQuizSession(options) {
   const opts = options || {};
@@ -6432,6 +6618,8 @@ function startQuizSession(options) {
   state.focusTopic = opts.focusTopic || null;
   state.reviewMode = !!opts.review;
   state.planMode = !!opts.plan;
+  state.progressMode = !!opts.progress;
+  state.recommendedMode = !!opts.recommended;
   if (opts.count) state.count = Math.max(1, Math.min(100, opts.count));
 
   state.startGrade = state.grade;
@@ -7540,10 +7728,9 @@ function figSequenceLine(stepRaw, tail) {
 }
 
 // ---- Question pacing -------------------------------------------------------
-// The chosen grade is only the starting point. Steady right answers ramp the
-// questions up a third of a grade at a time, mixing questions from the current
-// grade with the next one, so difficulty climbs over three steps instead of
-// jumping a whole grade at once. A couple of misses eases the pace back down.
+// A progress quiz is the only place the questions climb. Steady right answers
+// raise them a third of a grade at a time, mixing two grades, so each move is
+// small and stays quiet. Ordinary quizzes keep the grade the learner picked.
 
 const LEVEL_STEP = 1 / 3;
 const MAX_LEVEL = 12;
@@ -7565,10 +7752,6 @@ function roundLevel(value) {
 // The whole grade a fractional level sits in: 6.67 is still grade 6.
 function wholeGradeOf(level) {
   return Math.max(0, Math.min(MAX_LEVEL, Math.floor(roundLevel(level) + 1e-9)));
-}
-
-function adaptiveFloor(grade) {
-  return Math.max(0, grade - 2);
 }
 
 function takeQuestions(subject, grade, count) {
@@ -7624,9 +7807,10 @@ function freshQuestions(subject, level, count) {
   return out;
 }
 
-// Replace the unanswered stretch so the rest of the quiz matches the current pace.
+// Replace the unanswered stretch so the rest of a progress quiz matches the
+// pace it has climbed to. Other quizzes never swap questions mid-run.
 function scheduleAdaptiveRemainder() {
-  if (state.reviewMode || state.planMode) return;
+  if (!state.progressMode) return;
   const remaining = state.questions.length - state.currentIndex - 1;
   if (remaining <= 0) return;
   const tail = freshQuestions(state.subject, state.level, remaining);
@@ -7635,33 +7819,20 @@ function scheduleAdaptiveRemainder() {
   }
 }
 
+// Only a progress quiz moves its level, and it never moves down: a wrong answer
+// holds the level where it is. No popup, so the climb stays out of sight.
 function noteAnswer(isRight) {
   state.answerLog.push(!!isRight);
+  if (!state.progressMode) return;
   const log = state.answerLog;
   const upStreak = levelUpStreak(state.questions.length || state.count);
-  const downStreak = Math.max(2, upStreak);
   const sinceShift = log.length - state.lastShiftAt;
-  let level = state.level;
-  let movedUp = false;
-
-  if (log.length >= upStreak && sinceShift >= upStreak && log.slice(-upStreak).every(Boolean) && level < MAX_LEVEL) {
-    level = roundLevel(level + LEVEL_STEP);
-    movedUp = true;
-  } else if (log.length >= downStreak && sinceShift >= downStreak && log.slice(-downStreak).every(v => !v) && level > adaptiveFloor(state.startGrade)) {
-    level = Math.max(adaptiveFloor(state.startGrade), roundLevel(level - LEVEL_STEP));
-  }
-
-  if (level !== state.level) {
-    const gradeBefore = wholeGradeOf(state.level);
-    state.level = level;
+  const floor = state.startGrade == null ? 0 : state.startGrade;
+  const ceiling = Math.min(MAX_LEVEL, floor + 3);
+  if (log.length >= upStreak && sinceShift >= upStreak && log.slice(-upStreak).every(Boolean) && state.level < ceiling) {
+    state.level = roundLevel(state.level + LEVEL_STEP);
     state.lastShiftAt = log.length;
-    const gradeNow = wholeGradeOf(level);
-    if (state.startGrade != null && gradeNow > state.startGrade) {
-      const reached = state.promotedTo == null ? state.startGrade : state.promotedTo;
-      state.promotedTo = Math.max(reached, gradeNow);
-    }
     scheduleAdaptiveRemainder();
-    if (movedUp && gradeNow > gradeBefore) showLevelUpDialog(gradeNow, false);
   }
 }
 
@@ -7802,6 +7973,8 @@ function showSetupScreen() {
       </div>
     </div>
 
+    <div id="setupPath" class="setup-plan"></div>
+
     <div id="setupPlan" class="setup-plan"></div>
 
     <div id="setupPocket" class="setup-pocket"></div>
@@ -7911,6 +8084,7 @@ function showSetupScreen() {
       : `${bandHint(state.grade)} \u00b7 ${GRADE_LABELS[state.grade]}`;
     const startBtn = document.getElementById("startBtn");
     if (startBtn) startBtn.disabled = state.grade == null;
+    renderSetupPath();
     renderSetupPlan();
   }
   refreshHints();
@@ -7942,6 +8116,14 @@ function showSetupScreen() {
     if (card) host.appendChild(card);
   }
   renderSetupPlan();
+
+  function renderSetupPath() {
+    const host = document.getElementById("setupPath");
+    if (!host) return;
+    if (host.dataset.subject === state.subject && host.children.length) return;
+    host.dataset.subject = state.subject;
+    mountLevelPathCard(host, state.subject);
+  }
 
   function startQuiz() {
     if (state.grade == null) {
@@ -10316,53 +10498,6 @@ function launchConfetti() {
 
 // ---- Results screen ---------------------------------------------------------
 
-function showLevelUpDialog(grade, atEnd) {
-  if (document.querySelector(".modal-backdrop")) return;
-
-  const label = GRADE_LABELS[grade] || `Grade ${grade}`;
-  const message = atEnd
-    ? `Your questions climbed to <strong>${escapeHtml(label)}</strong> level. Keep going and see how far you can reach!`
-    : `Your questions just moved up to <strong>${escapeHtml(label)}</strong> level. Keep going!`;
-  const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop level-up";
-  backdrop.innerHTML = `
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="levelUpTitle">
-      <div class="modal-emoji">\ud83d\ude80</div>
-      <h2 class="modal-title" id="levelUpTitle">You leveled up!</h2>
-      <p class="modal-text">${message}</p>
-      <div class="modal-actions">
-        <button class="btn-primary" id="levelUpBtn" type="button">Thanks!</button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(backdrop);
-
-  const close = () => {
-    document.removeEventListener("keydown", onKey);
-    backdrop.remove();
-  };
-  const onKey = (event) => {
-    if (event.key === "Escape" || event.key === "Enter") {
-      event.preventDefault();
-      close();
-    }
-  };
-
-  document.getElementById("levelUpBtn").addEventListener("click", close);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) close();
-  });
-  document.addEventListener("keydown", onKey);
-  document.getElementById("levelUpBtn").focus({ preventScroll: true });
-}
-
-function maybeShowLevelUpDialog() {
-  if (!document.querySelector(".screen.results")) return;
-  if (state.promotedTo == null || state.startGrade == null) return;
-  if (state.promotedTo <= state.startGrade) return;
-  showLevelUpDialog(state.promotedTo, true);
-}
-
 function showResultsScreen() {
   clearApp();
   setDoodleAvailable(false);
@@ -10382,6 +10517,49 @@ function showResultsScreen() {
   else if (percentage >= 60) message = "Nice job! A little more practice and you will ace it.";
   else if (percentage >= 40) message = "Good try! Take a look at the ones you missed, then play again.";
   else message = "Great effort! Try a grade or two lower next time, then climb your way up.";
+
+  // A progress quiz quietly sets the level; a recommended quiz can raise it by
+  // one grade after a strong score. Neither one changes the grade mid-quiz.
+  const wasProgress = state.progressMode;
+  const recommendedRun = state.recommendedMode;
+  let levelResultHtml = "";
+  if (wasProgress) {
+    const start = state.startGrade != null ? state.startGrade : (state.grade != null ? state.grade : 0);
+    const assessed = percentage >= LEVEL_FIND_SCORE ? Math.max(start, wholeGradeOf(state.level)) : start;
+    saveLevelPath(state.subject, assessed);
+    const label = GRADE_LABELS[assessed] || `Grade ${assessed}`;
+    const where = state.subject === "Math" ? label : `${state.subject} &middot; ${label}`;
+    levelResultHtml = `
+      <div class="path-result">
+        <div class="plan-kicker">Your level</div>
+        <div class="plan-title">${escapeHtml(where)}</div>
+        <p class="plan-text">A wrong answer holds your level. A good run moves it up. Here is a quiz at your level.</p>
+      </div>
+      <div id="resultsLevelPath"></div>
+    `;
+    message = `Your progress quiz puts you at ${label}. The quiz below is picked for that level.`;
+  } else if (recommendedRun) {
+    const before = levelPathFor(state.subject);
+    const startAt = before == null ? (state.grade != null ? state.grade : 0) : before;
+    const movedUp = percentage >= LEVEL_MOVE_UP_SCORE && startAt < 12;
+    if (movedUp) saveLevelPath(state.subject, startAt + 1);
+    const now = levelPathFor(state.subject);
+    const labelNow = now == null ? (GRADE_LABELS[startAt] || `Grade ${startAt}`) : (GRADE_LABELS[now] || `Grade ${now}`);
+    const where = state.subject === "Math" ? labelNow : `${state.subject} &middot; ${labelNow}`;
+    levelResultHtml = `
+      <div class="path-result">
+        <div class="plan-kicker">${movedUp ? "You moved up" : "You stay here"}</div>
+        <div class="plan-title">${escapeHtml(where)}</div>
+        <p class="plan-text">${movedUp
+          ? "The next recommended quiz moves up a little."
+          : `Score ${LEVEL_MOVE_UP_SCORE}% or more and the next recommended quiz moves up a little.`}</p>
+      </div>
+      <div id="resultsLevelPath"></div>
+    `;
+    message = movedUp
+      ? `You did well, so your level moves up a little to ${labelNow}.`
+      : `Stay at ${labelNow} and try again. ${LEVEL_MOVE_UP_SCORE}% or more moves you up a little.`;
+  }
 
   const reviewHtml = state.missed.length
     ? `<div class="review-title">Worth another look</div>` + state.missed.map(item => `
@@ -10450,6 +10628,8 @@ function showResultsScreen() {
       <div class="stat"><div class="stat-value">${formatTime(elapsed)}</div><div class="stat-label">Time</div></div>
     </div>
 
+    ${levelResultHtml}
+
     ${nextStopHtml}
 
     ${reviewHtml ? `<div class="review">${reviewHtml}</div>` : ""}
@@ -10471,9 +10651,9 @@ function showResultsScreen() {
   });
 
   if (percentage >= 50 && gradeTheme(state.grade) !== "senior") launchConfetti();
-  // A popup from the last question should not hide the end-of-quiz one.
-  document.querySelectorAll(".modal-backdrop.level-up").forEach(el => el.remove());
-  setTimeout(maybeShowLevelUpDialog, 320);
+
+  const resultsLevelHost = document.getElementById("resultsLevelPath");
+  if (resultsLevelHost) mountLevelPathCard(resultsLevelHost, state.subject);
 
   const nextStopBtn = document.getElementById("nextStopBtn");
   if (nextStopBtn && nextStop) {
@@ -10489,6 +10669,14 @@ function showResultsScreen() {
   }
 
   document.getElementById("playAgainBtn").addEventListener("click", () => {
+    if (state.progressMode) {
+      startProgressQuiz(state.subject);
+      return;
+    }
+    if (state.recommendedMode) {
+      startRecommendedQuiz(state.subject, state.pathCount);
+      return;
+    }
     state.startGrade = state.grade;
     state.level = state.grade;
     state.answerLog = [];
@@ -10804,6 +10992,7 @@ function newQuizId() {
 
 // `upToIndex` is how many questions are fully behind the player.
 function saveCurrentQuiz(upToIndex) {
+  if (state.progressMode) return;
   if (!state.quizId || !Array.isArray(state.questions) || !state.questions.length) return;
   const index = typeof upToIndex === "number" ? upToIndex : state.currentIndex;
   if (index <= 0 || index >= state.questions.length) return;
