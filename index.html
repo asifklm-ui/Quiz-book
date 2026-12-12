@@ -2226,6 +2226,8 @@ html[data-grade-theme="senior"] .feedback.good { color: #0a7a48; }
 .path-count .count-btn { padding: 6px 12px; font-size: 12px; }
 .path-count .count-input { width: 62px; padding: 6px 8px; font-size: 12px; }
 .path-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.path-progress { margin-top: 10px; }
+.path-progress-note { margin-top: 5px; font-size: 11.5px; font-weight: 700; color: #4b5c85; }
 .path-link { border: 0; background: none; padding: 6px 2px; font: inherit; font-size: 12px; font-weight: 700; color: #5a6b8c; text-decoration: underline; cursor: pointer; }
 .path-result { margin: 4px 0 12px; padding: 14px 16px; border: 2px solid #d9e4f8; background: linear-gradient(160deg, #f8fbff, #edf3ff); border-radius: 18px; box-shadow: 0 4px 0 #d3dff4; text-align: left; }
 .path-result .plan-title { font-size: 17px; }
@@ -5275,6 +5277,7 @@ function applyGradeTheme(grade) {
 const TOPIC_STORE_KEY = "qb_topic_progress_v1";
 const REVIEW_STORE_KEY = "qb_review_pocket_v1";
 const PATH_STORE_KEY = "qb_level_path_v1";
+const PATH_READY_KEY = "qb_path_ready_v1";
 const REVIEW_DAY = 24 * 60 * 60 * 1000;
 const TOPIC_TIERS = [
   { min: 100, label: "Locked in", className: "tier-locked" },
@@ -5335,6 +5338,8 @@ function accountKey(key) {
 const PROGRESS_QUIZ_LENGTH = 50;
 const LEVEL_FIND_SCORE = 70;
 const LEVEL_MOVE_UP_SCORE = 80;
+const PATH_READY_GOAL = 100;
+const READY_MIN_SAMPLES = 10;
 
 function loadLevelPath() {
   const map = readStore(accountKey(PATH_STORE_KEY), {});
@@ -5357,6 +5362,84 @@ function saveLevelPath(subject, grade) {
   };
   writeStore(accountKey(PATH_STORE_KEY), map);
   scheduleSync();
+}
+
+// The progress quiz opens only after a hundred normal answers. Those answers
+// also pick its starting grade, so the first quiz starts where the learner has
+// already done their best work.
+function loadPathReady() {
+  const raw = readStore(accountKey(PATH_READY_KEY), null);
+  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const subjects = record.subjects && typeof record.subjects === "object" && !Array.isArray(record.subjects)
+    ? record.subjects
+    : {};
+  let total = 0;
+  Object.keys(subjects).forEach(key => {
+    const entry = subjects[key];
+    total += Math.max(0, Number(entry && entry.total) || 0);
+  });
+  return { total: total, subjects: subjects };
+}
+
+function recordPathReadiness(subject, grade, isRight) {
+  if (!subject || grade == null) return;
+  const ready = loadPathReady();
+  const entry = ready.subjects[subject] && typeof ready.subjects[subject] === "object"
+    ? ready.subjects[subject]
+    : { total: 0, grades: {} };
+  const grades = entry.grades && typeof entry.grades === "object" ? entry.grades : {};
+  const key = String(grade);
+  const cell = grades[key] || { right: 0, total: 0 };
+  grades[key] = {
+    right: Math.max(0, Number(cell.right) || 0) + (isRight ? 1 : 0),
+    total: Math.max(0, Number(cell.total) || 0) + 1,
+  };
+  ready.subjects[subject] = { total: Math.max(0, Number(entry.total) || 0) + 1, grades: grades };
+  let total = 0;
+  Object.keys(ready.subjects).forEach(id => {
+    total += Math.max(0, Number(ready.subjects[id].total) || 0);
+  });
+  writeStore(accountKey(PATH_READY_KEY), { total: total, subjects: ready.subjects });
+  scheduleSync();
+}
+
+// The grade with the best score, from grades with enough answers to trust.
+// Falls back to the grade with the most answers.
+function bestReadyGrade(grades) {
+  let best = null;
+  let most = null;
+  Object.keys(grades || {}).forEach(key => {
+    const grade = Number(key);
+    const cell = grades[key] || {};
+    const total = Math.max(0, Number(cell.total) || 0);
+    const right = Math.max(0, Number(cell.right) || 0);
+    if (!Number.isFinite(grade) || total <= 0) return;
+    if (!most || total > most.total) most = { grade: grade, score: right / total, total: total };
+    if (total < READY_MIN_SAMPLES) return;
+    const score = right / total;
+    if (!best || score > best.score || (score === best.score && total > best.total)) {
+      best = { grade: grade, score: score, total: total };
+    }
+  });
+  return best || most;
+}
+
+function readyGradeFor(subject) {
+  const ready = loadPathReady();
+  const own = ready.subjects[subject];
+  const ownBest = own ? bestReadyGrade(own.grades) : null;
+  if (ownBest) return ownBest;
+  const merged = {};
+  Object.keys(ready.subjects).forEach(key => {
+    const grades = ready.subjects[key] && ready.subjects[key].grades ? ready.subjects[key].grades : {};
+    Object.keys(grades).forEach(grade => {
+      const cell = grades[grade] || {};
+      merged[grade] = merged[grade] || { right: 0, total: 0 };
+      merged[grade].right += Math.max(0, Number(cell.right) || 0);
+      merged[grade].total += Math.max(0, Number(cell.total) || 0);
+    });
+  });
+  return bestReadyGrade(merged);
 }
 
 // Practice done before signing in comes along on sign-in, including work done
@@ -5417,6 +5500,12 @@ function adoptGuestPractice(account) {
   const ownedPath = readLocal(prefix + PATH_STORE_KEY);
   const pathEmpty = !ownedPath || (typeof ownedPath === "object" && !Array.isArray(ownedPath) && Object.keys(ownedPath).length === 0);
   if (guestPath && pathEmpty) writeLocal(prefix + PATH_STORE_KEY, guestPath);
+
+  const guestReady = readLocal(PATH_READY_KEY);
+  const ownedReady = readLocal(prefix + PATH_READY_KEY);
+  if (guestReady && !(ownedReady && Number(ownedReady.total) > 0)) {
+    writeLocal(prefix + PATH_READY_KEY, guestReady);
+  }
 }
 
 function decodeGoogleCredential(token) {
@@ -5792,6 +5881,7 @@ function syncSnapshot() {
     days: Array.isArray(days) ? days.filter(day => typeof day === "string") : [],
     saved: Array.isArray(saved) ? saved : [],
     path: path && typeof path === "object" && !Array.isArray(path) ? path : {},
+    ready: loadPathReady(),
   };
 }
 
@@ -5888,6 +5978,34 @@ function mergeSyncPayloads(local, remote) {
     });
   });
 
+  const ready = { total: 0, subjects: {} };
+  [left.ready, right.ready].forEach(source => {
+    if (!source || typeof source !== "object" || Array.isArray(source)) return;
+    const subjects = source.subjects && typeof source.subjects === "object" && !Array.isArray(source.subjects)
+      ? source.subjects
+      : {};
+    Object.keys(subjects).forEach(subject => {
+      const item = subjects[subject];
+      if (!item || typeof item !== "object" || Array.isArray(item)) return;
+      const target = ready.subjects[subject] || { total: 0, grades: {} };
+      target.total = Math.max(target.total, Math.max(0, Number(item.total) || 0));
+      const grades = item.grades && typeof item.grades === "object" ? item.grades : {};
+      Object.keys(grades).forEach(key => {
+        const cell = grades[key];
+        if (!cell || typeof cell !== "object") return;
+        const mine = target.grades[key] || { right: 0, total: 0 };
+        target.grades[key] = {
+          right: Math.max(mine.right, Math.max(0, Number(cell.right) || 0)),
+          total: Math.max(mine.total, Math.max(0, Number(cell.total) || 0)),
+        };
+      });
+      ready.subjects[subject] = target;
+    });
+  });
+  Object.keys(ready.subjects).forEach(subject => {
+    ready.total += ready.subjects[subject].total;
+  });
+
   return {
     app: "quiz-book",
     version: 1,
@@ -5897,6 +6015,7 @@ function mergeSyncPayloads(local, remote) {
     review: review.slice(0, 80),
     saved: saved.slice(0, SAVED_LIMIT),
     path: path,
+    ready: ready,
   };
 }
 
@@ -5910,6 +6029,8 @@ function applySyncPayload(payload) {
     writeSavedQuizzes((payload.saved || []).slice(0, SAVED_LIMIT));
     const path = payload.path && typeof payload.path === "object" && !Array.isArray(payload.path) ? payload.path : {};
     writeStore(accountKey(PATH_STORE_KEY), path);
+    const ready = payload.ready && typeof payload.ready === "object" && !Array.isArray(payload.ready) ? payload.ready : null;
+    if (ready) writeStore(accountKey(PATH_READY_KEY), ready);
   } finally {
     syncRuntime.applying = false;
   }
@@ -6501,7 +6622,11 @@ function planCard(subject, grade) {
 function startProgressQuiz(subject) {
   const id = subject || state.subject;
   const known = levelPathFor(id);
-  const grade = known != null ? known : (state.grade != null ? state.grade : 1);
+  if (known == null && loadPathReady().total < PATH_READY_GOAL) return false;
+  const evidence = known == null ? readyGradeFor(id) : null;
+  const grade = known != null
+    ? known
+    : (evidence ? evidence.grade : (state.grade != null ? state.grade : 1));
   return startQuizSession({ subject: id, grade: grade, count: PROGRESS_QUIZ_LENGTH, progress: true });
 }
 
@@ -6516,18 +6641,31 @@ function startRecommendedQuiz(subject, count) {
 function levelPathCardHtml(subject) {
   const grade = levelPathFor(subject);
   if (grade == null) {
+    const ready = loadPathReady();
+    const done = Math.min(PATH_READY_GOAL, ready.total);
+    const locked = done < PATH_READY_GOAL;
+    const percent = Math.round((done / PATH_READY_GOAL) * 100);
+    const evidence = readyGradeFor(subject);
+    const startLabel = evidence ? (GRADE_LABELS[evidence.grade] || `Grade ${evidence.grade}`) : "";
+    const lockedText = `Answer ${PATH_READY_GOAL} questions in normal quizzes to unlock the progress quiz. You have answered ${done} so far. Your answers also pick the grade it starts on.`;
+    const openText = `Your ${done} normal answers point to ${startLabel}, so the quiz starts there. The questions get harder as you do well, without showing you. A miss eases them back a little, then a good run moves them up again.`;
     return `
       <div class="setup-plan path-card" data-path-card>
         <div class="plan-head">
           <div>
             <div class="plan-kicker">Find your level</div>
-            <div class="plan-title">Take a ${PROGRESS_QUIZ_LENGTH}-question progress quiz</div>
+            <div class="plan-title">${locked ? "Unlock the progress quiz" : `Take a ${PROGRESS_QUIZ_LENGTH}-question progress quiz`}</div>
           </div>
+          ${locked ? `<span class="plan-streak">${done} of ${PATH_READY_GOAL}</span>` : `<span class="plan-streak">${ICONS.star}Ready</span>`}
         </div>
-        <p class="plan-text">The questions get harder as you do well, without showing you. A miss eases them back a little, then a good run moves them up again. You can skip this and just pick a grade like before.</p>
+        <p class="plan-text">${escapeHtml(locked ? lockedText : openText)}</p>
+        <div class="topic-bar path-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${PATH_READY_GOAL}" aria-valuenow="${done}" aria-label="Questions done before the progress quiz unlocks">
+          <span style="width:${percent}%"></span>
+        </div>
+        <div class="path-progress-note">${done} of ${PATH_READY_GOAL} questions</div>
         <div class="path-actions">
-          <button class="btn-primary plan-start" type="button" data-path-start>Start progress quiz</button>
-          <button class="path-link" type="button" data-path-skip>Not now</button>
+          <button class="btn-primary plan-start" type="button" data-path-start${locked ? " disabled" : ""}>Start progress quiz</button>
+          <button class="path-link" type="button" data-path-skip>${locked ? "Not now" : "Skip for now"}</button>
         </div>
       </div>`;
   }
@@ -7824,6 +7962,9 @@ function scheduleAdaptiveRemainder() {
 // on. No popup, so the changes stay out of sight.
 function noteAnswer(isRight) {
   state.answerLog.push(!!isRight);
+  if (!state.progressMode && !state.recommendedMode) {
+    recordPathReadiness(state.subject, state.grade, isRight);
+  }
   if (!state.progressMode) return;
   const log = state.answerLog;
   const upStreak = levelUpStreak(state.questions.length || state.count);
