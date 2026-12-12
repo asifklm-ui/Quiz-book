@@ -2508,75 +2508,6 @@ html[data-grade-theme="senior"] .feedback.good { color: #0a7a48; }
   .account-note { max-width: 270px; text-align: center; }
   .account-name, .account-email { max-width: 150px; }
 }
-
-/* ---- Wide screens: the home screen fits one view ---- */
-.setup-side {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.setup-side:empty { display: none; }
-
-@media (min-width: 1100px) {
-  #app { padding: 16px clamp(18px, 3vw, 36px); }
-  .screen.setup {
-    display: grid;
-    grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.96fr) minmax(0, 0.92fr);
-    grid-template-areas:
-      "account account account"
-      "head    live    live"
-      "panel   side    plan"
-      "actions side    plan"
-      "foot    foot    foot";
-    align-content: center;
-    align-items: start;
-    gap: 12px 20px;
-    max-width: 1180px;
-  }
-  .screen.setup > .account-bar { grid-area: account; margin: 0; }
-  .screen.setup > .live-strip { grid-area: live; margin: 0; align-self: center; }
-  .screen.setup > .setup-header { grid-area: head; text-align: left; }
-  .screen.setup > .setup-header .brand { justify-content: flex-start; margin-bottom: 6px; }
-  .screen.setup .headline { font-size: clamp(24px, 2.4vw, 32px); }
-  .screen.setup .sub { margin: 6px 0 0; max-width: 46ch; font-size: 12.5px; line-height: 1.4; }
-  .screen.setup > .panel { grid-area: panel; padding: 12px 14px; gap: 7px; }
-  .screen.setup .field { gap: 6px; }
-  .screen.setup .subject-card { padding: 8px 10px 10px; gap: 5px; }
-  .screen.setup .subject-card svg { width: 26px; height: 26px; padding: 5px; border-radius: 9px; }
-  .screen.setup .subject-card .blurb { display: none; }
-  .screen.setup .grade-pill { padding: 8px 0; font-size: 12.5px; }
-  .screen.setup .count-btn { padding: 7px 12px; font-size: 12px; }
-  .screen.setup .count-input { padding: 7px 10px; }
-  .screen.setup > .setup-footer { grid-area: actions; justify-content: stretch; flex-wrap: nowrap; gap: 8px; }
-  .screen.setup > .setup-footer .btn-primary.wide {
-    width: auto;
-    max-width: none;
-    flex: 1 1 auto;
-    min-width: 0;
-    padding: 12px 14px;
-    font-size: 14px;
-  }
-  .screen.setup > .setup-footer .btn-ghost { flex: 0 0 auto; padding: 12px 14px; font-size: 13px; }
-  .screen.setup > .setup-side { grid-area: side; }
-  .screen.setup > #setupPlan { grid-area: plan; }
-  .screen.setup > .site-foot {
-    grid-area: foot;
-    max-width: none;
-    margin: 2px 0 0;
-    padding-top: 8px;
-    border-top: 2px solid #e3ecf9;
-    display: grid;
-    grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
-    align-items: center;
-    gap: 2px 20px;
-    text-align: left;
-  }
-  .screen.setup > .site-foot .site-foot-title { grid-column: 1; grid-row: 1; margin: 0; font-size: 13px; }
-  .screen.setup > .site-foot .site-foot-links { grid-column: 1; grid-row: 2; justify-content: flex-start; }
-  .screen.setup > .site-foot .site-foot-link { padding: 1px 8px; font-size: 11px; }
-  .screen.setup > .site-foot .site-foot-text { grid-column: 2; grid-row: 1 / span 2; margin: 0; font-size: 9.5px; line-height: 1.35; }
-}
 </style>
 </head>
 <body>
@@ -8113,23 +8044,6 @@ function showSplashScreen() {
 
 // ---- Setup screen ---------------------------------------------------------
 
-// Keep the whole home screen inside the window. When the window is short, the
-// screen shrinks a little instead of asking the learner to scroll.
-function fitSetupToView() {
-  const screen = document.querySelector(".screen.setup");
-  if (!screen) return;
-  screen.style.zoom = "";
-  if (window.innerWidth < 1100) return;
-  const root = document.documentElement;
-  for (let step = 0; step < 8; step++) {
-    if (root.scrollHeight - window.innerHeight <= 1) break;
-    const current = parseFloat(screen.style.zoom) || 1;
-    const next = Math.max(0.74, current * ((window.innerHeight - 2) / root.scrollHeight));
-    if (next >= current - 0.004) break;
-    screen.style.zoom = String(next.toFixed(3));
-  }
-}
-
 function showSetupScreen() {
   clearApp();
   setDoodleAvailable(false);
@@ -8206,12 +8120,11 @@ function showSetupScreen() {
       </div>
     </div>
 
-    <div class="setup-side">
-      <div id="setupPath" class="setup-plan"></div>
-      <div id="setupPocket" class="setup-pocket"></div>
-    </div>
+    <div id="setupPath" class="setup-plan"></div>
 
     <div id="setupPlan" class="setup-plan"></div>
+
+    <div id="setupPocket" class="setup-pocket"></div>
 
     <div class="setup-footer">
       <button class="btn-primary wide" id="startBtn">Start quiz ${ICONS.arrow}</button>
@@ -8348,7 +8261,6 @@ function showSetupScreen() {
     host.innerHTML = "";
     const card = planCard(state.subject, state.grade);
     if (card) host.appendChild(card);
-    fitSetupToView();
   }
   renderSetupPlan();
 
@@ -8358,7 +8270,6 @@ function showSetupScreen() {
     if (host.dataset.subject === state.subject && host.children.length) return;
     host.dataset.subject = state.subject;
     mountLevelPathCard(host, state.subject);
-    fitSetupToView();
   }
 
   function startQuiz() {
@@ -8372,12 +8283,6 @@ function showSetupScreen() {
     startQuizSession({ count: state.count });
   }
 
-  if (!window.__qbFitHome) {
-    window.__qbFitHome = true;
-    window.addEventListener("resize", () => {
-      if (document.querySelector(".screen.setup")) fitSetupToView();
-    });
-  }
   startSetupLiveWidgets();
 }
 
