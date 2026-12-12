@@ -4341,6 +4341,33 @@ function topicBankId(subject, band, slug) {
   return "bank:" + subject + ":" + (slug ? slug + ":" : "") + band;
 }
 
+// A young grade is not shown a skill it has not met yet. Each entry is the
+// first grade where the skill belongs; skills not listed start at kindergarten.
+const TOPIC_FIRST_GRADE = {
+  Reading: { research: 2 },
+  Science: { elements: 5 },
+  "Social Studies": { events: 1 },
+  Math: { algebra: 3 },
+};
+
+const BAND_LAST_GRADE = { A: 2, B: 5, C: 8, D: 12 };
+
+function topicFirstGrade(subject, slug) {
+  const row = TOPIC_FIRST_GRADE[subject];
+  return row && row[slug] ? row[slug] : 0;
+}
+
+function topicAllowedForGrade(subject, topic, grade) {
+  if (!topic) return false;
+  const at = grade == null ? 12 : grade;
+  return at >= topicFirstGrade(subject, topic.id);
+}
+
+function topicAllowedForBand(subject, topic, band) {
+  if (!topic) return false;
+  return (BAND_LAST_GRADE[band] || 12) >= topicFirstGrade(subject, topic.id);
+}
+
 function parseBankTopicId(topicId) {
   const parts = String(topicId || "").split(":");
   if (parts[0] !== "bank" || parts.length < 3) return null;
@@ -4361,6 +4388,7 @@ function bankPoolsFor(subject, band, slug) {
   }
   const pools = [{ slug: "", rows: ((BANK_DATA[subject] || {})[band]) || [] }];
   topicBankList(subject).forEach(topic => {
+    if (!topicAllowedForBand(subject, topic, band)) return;
     pools.push({ slug: topic.id, rows: (topic.bands && topic.bands[band]) || [] });
   });
   return pools.filter(pool => pool.rows.length);
@@ -6059,6 +6087,7 @@ function bankTopicsForSubject(subject, grade) {
     band: band,
   }];
   topicBankList(subject).forEach(topic => {
+    if (!topicAllowedForGrade(subject, topic, grade)) return;
     topics.push({
       id: topicBankId(subject, band, topic.id),
       label: topic.label,
@@ -7451,7 +7480,8 @@ function showSetupScreen() {
 
   function renderTopics() {
     if (!topicRow) return;
-    const list = topicBankList(state.subject).filter(topic => topic && topic.bands);
+    const gradeNow = state.grade == null ? 12 : state.grade;
+    const list = topicBankList(state.subject).filter(topic => topic && topic.bands && topicAllowedForGrade(state.subject, topic, gradeNow));
     if (state.pickTopic && !list.some(topic => topic.id === state.pickTopic)) state.pickTopic = null;
     topicRow.innerHTML = "";
     const mixed = document.createElement("button");
